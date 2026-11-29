@@ -1,0 +1,1207 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>田んぼ自動給水システム 3D動作イメージ</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Noto Sans JP -->
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+  <!-- Three.js & OrbitControls (r128) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Noto Sans JP', sans-serif;
+      background-color: #1e293b;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 1;
+    }
+    /* 3D空間上のHTMLラベル */
+    .annotation-label {
+      position: absolute;
+      transform: translate(-50%, -100%);
+      background: rgba(15, 23, 42, 0.85);
+      color: #f8fafc;
+      border: 1px solid rgba(56, 189, 248, 0.5);
+      border-radius: 8px;
+      padding: 4px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+      pointer-events: none;
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35);
+      transition: opacity 0.25s ease;
+      z-index: 10;
+    }
+    .annotation-label::after {
+      content: '';
+      position: absolute;
+      bottom: -5px;
+      left: 50%;
+      transform: translateX(-50%);
+      border-width: 5px 5px 0;
+      border-style: solid;
+      border-color: rgba(15, 23, 42, 0.85) transparent transparent transparent;
+    }
+    .annotation-highlight {
+      border-color: #34d399;
+      background: rgba(6, 78, 59, 0.9);
+    }
+    /* カスタムスクロールバー非表示（横スクロールボタン用） */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 3D描画キャンバス -->
+  <div id="canvas-container"></div>
+
+  <!-- 3D空間オーバーレイラベルコンテナ -->
+  <div id="labels-container" class="fixed inset-0 pointer-events-none z-10 overflow-hidden"></div>
+
+  <!-- 上部ステータスバー（コンパクト表示） -->
+  <header class="fixed top-2 left-2 right-2 sm:top-3 sm:left-3 sm:right-3 z-20 pointer-events-none flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+    <!-- タイトル＆リアルタイム状態バッジ -->
+    <div class="pointer-events-auto bg-slate-900/85 backdrop-blur-md text-white border border-slate-700/80 rounded-2xl p-2.5 sm:p-3 shadow-xl max-w-md">
+      <div class="flex items-center justify-between gap-2 mb-1.5">
+        <div class="flex items-center gap-2">
+          <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+          <h1 class="text-xs sm:text-sm font-bold tracking-wide text-slate-100">田んぼ自動給水システム 3Dイメージ</h1>
+        </div>
+        <button id="toggle-labels-btn" class="text-[11px] bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-500/40 px-2 py-0.5 rounded-lg transition active:scale-95">
+          ラベル: ON
+        </button>
+      </div>
+
+      <!-- 状態インジケーター群 -->
+      <div class="grid grid-cols-3 gap-1.5 text-center bg-slate-950/60 rounded-xl p-1.5 border border-slate-800">
+        <div>
+          <div class="text-[10px] text-slate-400">田んぼ水位</div>
+          <div id="status-water" class="text-xs sm:text-sm font-bold text-sky-400">4.2 cm</div>
+        </div>
+        <div class="border-x border-slate-800">
+          <div class="text-[10px] text-slate-400">フロートSW</div>
+          <div id="status-float" class="text-xs sm:text-sm font-bold text-amber-400">ON (水位低)</div>
+        </div>
+        <div>
+          <div class="text-[10px] text-slate-400">電動バルブ</div>
+          <div id="status-valve" class="text-xs sm:text-sm font-bold text-emerald-400">開 (給水中)</div>
+        </div>
+      </div>
+
+      <!-- 動作解説メッセージ -->
+      <div id="status-message" class="mt-1.5 text-[11px] sm:text-xs text-slate-200 bg-slate-800/80 rounded-lg px-2.5 py-1.5 border-l-4 border-emerald-400 leading-snug">
+        自動運転中：水位低下を検知し、電動ボールバルブが開いて給水しています。
+      </div>
+    </div>
+
+    <!-- カメラ視点切り替えボタン -->
+    <div class="pointer-events-auto flex sm:flex-col gap-1.5 self-start overflow-x-auto no-scrollbar max-w-full">
+      <button data-cam="overview" class="cam-btn bg-sky-600 text-white text-[11px] sm:text-xs font-bold px-3 py-1.5 rounded-xl shadow-lg border border-sky-400/50 whitespace-nowrap transition active:scale-95">
+        全体俯瞰
+      </button>
+      <button data-cam="ditch" class="cam-btn bg-slate-900/85 hover:bg-slate-800 text-slate-200 text-[11px] sm:text-xs font-medium px-3 py-1.5 rounded-xl shadow-lg border border-slate-700 whitespace-nowrap transition active:scale-95">
+        U字溝・草除けアップ
+      </button>
+      <button data-cam="valve" class="cam-btn bg-slate-900/85 hover:bg-slate-800 text-slate-200 text-[11px] sm:text-xs font-medium px-3 py-1.5 rounded-xl shadow-lg border border-slate-700 whitespace-nowrap transition active:scale-95">
+        バルブ・センサーアップ
+      </button>
+    </div>
+  </header>
+
+  <!-- 下部操作パネル -->
+  <footer class="fixed bottom-2 left-2 right-2 sm:bottom-4 sm:left-1/2 sm:-translate-x-1/2 sm:w-auto sm:max-w-2xl z-20 pointer-events-none">
+    <div class="pointer-events-auto bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-2xl p-2 sm:p-2.5 shadow-2xl">
+      <div class="flex items-center justify-between px-1 mb-1.5">
+        <span class="text-[10px] sm:text-[11px] text-slate-400 font-medium">▼ 動作モード切替（ドラッグで回転・ピンチで拡大）</span>
+        <button id="spawn-grass-btn" class="text-[11px] bg-lime-700/90 hover:bg-lime-600 text-white font-bold px-2.5 py-0.5 rounded-lg border border-lime-400/50 shadow transition active:scale-95 flex items-center gap-1">
+          <span>🌿</span> 草流しテスト（刈り草投入）
+        </button>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        <button id="mode-auto" class="mode-btn bg-emerald-600 text-white text-xs font-bold py-2 px-2 rounded-xl border border-emerald-400/60 shadow transition active:scale-95 leading-tight">
+          自動運転デモ<br><span class="text-[10px] font-normal opacity-90">サイクル再生</span>
+        </button>
+        <button id="mode-low" class="mode-btn bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold py-2 px-2 rounded-xl border border-slate-600 shadow transition active:scale-95 leading-tight">
+          手動：水位低下<br><span class="text-[10px] font-normal text-sky-300">給水スタート</span>
+        </button>
+        <button id="mode-full" class="mode-btn bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold py-2 px-2 rounded-xl border border-slate-600 shadow transition active:scale-95 leading-tight">
+          手動：満水到達<br><span class="text-[10px] font-normal text-amber-300">給水ストップ</span>
+        </button>
+        <button id="mode-herbicide" class="mode-btn bg-slate-800 hover:bg-slate-700 text-rose-200 text-xs font-bold py-2 px-2 rounded-xl border border-rose-500/50 shadow transition active:scale-95 leading-tight">
+          除草剤モード<br><span class="text-[10px] font-normal text-rose-400">完全止水ロック</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // =========================================================================
+    // 1. シーン・カメラ・レンダラー初期設定
+    // =========================================================================
+    const container = document.getElementById('canvas-container');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xcbe4f9); // 爽やかな晴天の空色
+    scene.fog = new THREE.FogExp2(0xcbe4f9, 0.018);
+
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 150);
+    camera.position.set(6.5, 6.2, 7.8);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    // OrbitControls（スマホタッチ＆PCマウス操作対応）
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.maxPolarAngle = Math.PI / 2 - 0.04; // 地面の下に潜らないよう制限
+    controls.minDistance = 2.2;
+    controls.maxDistance = 22;
+    controls.target.set(0.2, 0.8, 0.0);
+
+    // =========================================================================
+    // 2. ライティング（太陽光＋環境光）
+    // =========================================================================
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x5c7c47, 0.75);
+    hemiLight.position.set(0, 20, 0);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.15);
+    dirLight.position.set(8, 14, 6);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    dirLight.shadow.camera.near = 1;
+    dirLight.shadow.camera.far = 35;
+    const d = 10;
+    dirLight.shadow.camera.left = -d;
+    dirLight.shadow.camera.right = d;
+    dirLight.shadow.camera.top = d;
+    dirLight.shadow.camera.bottom = -d;
+    dirLight.shadow.bias = -0.0005;
+    scene.add(dirLight);
+
+    // =========================================================================
+    // 3. 3Dマテリアル定義（現場の質感再現）
+    // =========================================================================
+    const matConcrete = new THREE.MeshStandardMaterial({
+      color: 0x9ca3af,
+      roughness: 0.88,
+      metalness: 0.05
+    });
+    const matConcreteMoss = new THREE.MeshStandardMaterial({
+      color: 0x6b7c59, // 水路内側の苔むしたコンクリート色
+      roughness: 0.92
+    });
+    const matPaddySoil = new THREE.MeshStandardMaterial({
+      color: 0x4b3b2b, // 田んぼの泥・土色
+      roughness: 0.95
+    });
+    const matGrassBank = new THREE.MeshStandardMaterial({
+      color: 0x5a8f3d, // あぜ道の草地
+      roughness: 0.85
+    });
+    const matPVC = new THREE.MeshStandardMaterial({
+      color: 0x64748b, // 塩ビパイプ（VP管グレー）
+      roughness: 0.4,
+      metalness: 0.1
+    });
+    const matWaterDitch = new THREE.MeshPhysicalMaterial({
+      color: 0x0ea5e9,
+      transparent: true,
+      opacity: 0.62,
+      roughness: 0.15,
+      metalness: 0.05
+    });
+    const matWaterPaddy = new THREE.MeshPhysicalMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.58,
+      roughness: 0.1,
+      metalness: 0.05
+    });
+    const matMetalScreen = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      metalness: 0.75,
+      roughness: 0.3,
+      side: THREE.DoubleSide
+    });
+    const matStone = new THREE.MeshStandardMaterial({
+      color: 0x6b7280,
+      roughness: 0.9
+    });
+
+    // =========================================================================
+    // 4. 地形・U字溝・あぜ道・田んぼの構築
+    // =========================================================================
+    const worldGroup = new THREE.Group();
+    scene.add(worldGroup);
+
+    // 座標設計:
+    // Z軸: 水路の流れ方向 (-Z: 上流 -> +Z: 下流)
+    // X軸: (-X: 外側あぜ道, X=-2.2〜-1.0: U字溝, X=-1.0〜-0.6: コンクリート側壁/あぜ, X>-0.6: 田んぼ)
+    const ditchLength = 12;
+    const ditchCenterX = -1.6;
+    const ditchInnerWidth = 1.0;
+    const ditchBottomY = 0.2;
+    const wallTopY = 1.45;
+    const wallThickness = 0.28;
+
+    // 4-1. ベース地面（全体土台）
+    const groundGeo = new THREE.BoxGeometry(16, 0.6, 16);
+    const groundMesh = new THREE.Mesh(groundGeo, matPaddySoil);
+    groundMesh.position.set(1.5, -0.3, 0);
+    groundMesh.receiveShadow = true;
+    worldGroup.add(groundMesh);
+
+    // 左側（U字溝の外側）の草地バンク
+    const outerBankGeo = new THREE.BoxGeometry(4.5, 1.35, ditchLength);
+    const outerBank = new THREE.Mesh(outerBankGeo, matGrassBank);
+    outerBank.position.set(ditchCenterX - ditchInnerWidth / 2 - wallThickness - 2.25, 0.675, 0);
+    outerBank.receiveShadow = true;
+    worldGroup.add(outerBank);
+
+    // 4-2. コンクリートU字溝
+    // 底板
+    const ditchFloor = new THREE.Mesh(
+      new THREE.BoxGeometry(ditchInnerWidth + wallThickness * 2, 0.25, ditchLength),
+      matConcreteMoss
+    );
+    ditchFloor.position.set(ditchCenterX, ditchBottomY - 0.125, 0);
+    ditchFloor.receiveShadow = true;
+    worldGroup.add(ditchFloor);
+
+    // 左側壁（外側）
+    const leftWall = new THREE.Mesh(
+      new THREE.BoxGeometry(wallThickness, wallTopY - ditchBottomY, ditchLength),
+      matConcrete
+    );
+    leftWall.position.set(ditchCenterX - ditchInnerWidth / 2 - wallThickness / 2, (wallTopY + ditchBottomY) / 2, 0);
+    leftWall.castShadow = true;
+    leftWall.receiveShadow = true;
+    worldGroup.add(leftWall);
+
+    // 右側壁（田んぼ側・パイプ貫通壁：パイプ用の穴を避けるため上部・下部・前後で分割構成）
+    const rightWallX = ditchCenterX + ditchInnerWidth / 2 + wallThickness / 2; // X = -0.96
+    const pipeZ = -0.4; // 取水パイプのZ位置
+    const pipeY = 1.14; // U字溝の上端近くに埋め込まれた位置（写真再現）
+    const pipeRadius = 0.13;
+
+    // 右側壁（上流側パーツ）
+    const rwUpLen = (ditchLength / 2) + (pipeZ - 0.22);
+    const rwUp = new THREE.Mesh(new THREE.BoxGeometry(wallThickness, wallTopY - ditchBottomY, rwUpLen), matConcrete);
+    rwUp.position.set(rightWallX, (wallTopY + ditchBottomY) / 2, -ditchLength / 2 + rwUpLen / 2);
+    rwUp.castShadow = true;
+    rwUp.receiveShadow = true;
+    worldGroup.add(rwUp);
+
+    // 右側壁（下流側パーツ）
+    const rwDownLen = (ditchLength / 2) - (pipeZ + 0.22);
+    const rwDown = new THREE.Mesh(new THREE.BoxGeometry(wallThickness, wallTopY - ditchBottomY, rwDownLen), matConcrete);
+    rwDown.position.set(rightWallX, (wallTopY + ditchBottomY) / 2, ditchLength / 2 - rwDownLen / 2);
+    rwDown.castShadow = true;
+    rwDown.receiveShadow = true;
+    worldGroup.add(rwDown);
+
+    // パイプ上下のコンクリート枠
+    const rwBottom = new THREE.Mesh(
+      new THREE.BoxGeometry(wallThickness, (pipeY - pipeRadius) - ditchBottomY, 0.44),
+      matConcrete
+    );
+    rwBottom.position.set(rightWallX, (ditchBottomY + (pipeY - pipeRadius)) / 2, pipeZ);
+    worldGroup.add(rwBottom);
+
+    const rwTop = new THREE.Mesh(
+      new THREE.BoxGeometry(wallThickness, wallTopY - (pipeY + pipeRadius), 0.44),
+      matConcrete
+    );
+    rwTop.position.set(rightWallX, ((pipeY + pipeRadius) + wallTopY) / 2, pipeZ);
+    worldGroup.add(rwTop);
+
+    // あぜ道の盛土（コンクリート壁の田んぼ側斜面部）
+    const leveeSlope = new THREE.Mesh(
+      new THREE.BoxGeometry(0.55, 0.85, ditchLength),
+      matGrassBank
+    );
+    leveeSlope.position.set(rightWallX + wallThickness / 2 + 0.25, 0.425, 0);
+    leveeSlope.receiveShadow = true;
+    worldGroup.add(leveeSlope);
+
+    // 4-3. 面一（ツライチ）塩ビパイプ（U字溝側壁と面一、田んぼ側へ貫通）
+    const pipeLen = 0.95;
+    const pipeStartX = ditchCenterX + ditchInnerWidth / 2; // U字溝内壁面 X = -1.10
+    // パイプ本体（中空に見えるよう外側シリンダー＋内壁ダークシリンダー）
+    const pipeOuter = new THREE.Mesh(
+      new THREE.CylinderGeometry(pipeRadius, pipeRadius, pipeLen, 24, 1, true),
+      matPVC
+    );
+    pipeOuter.rotation.z = Math.PI / 2;
+    pipeOuter.position.set(pipeStartX + pipeLen / 2, pipeY, pipeZ);
+    pipeOuter.castShadow = true;
+    worldGroup.add(pipeOuter);
+
+    const pipeInner = new THREE.Mesh(
+      new THREE.CylinderGeometry(pipeRadius * 0.86, pipeRadius * 0.86, pipeLen + 0.01, 24, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0x1e293b, side: THREE.BackSide })
+    );
+    pipeInner.rotation.z = Math.PI / 2;
+    pipeInner.position.set(pipeStartX + pipeLen / 2, pipeY, pipeZ);
+    worldGroup.add(pipeInner);
+
+    // パイプのフチリング（面一感の強調）
+    const pipeRim = new THREE.Mesh(
+      new THREE.RingGeometry(pipeRadius * 0.86, pipeRadius, 24),
+      matPVC
+    );
+    pipeRim.rotation.y = -Math.PI / 2;
+    pipeRim.position.set(pipeStartX - 0.002, pipeY, pipeZ);
+    worldGroup.add(pipeRim);
+
+    // =========================================================================
+    // 5. 下流の固定せき（積み石／せき板）＆ 45度斜め草除けスクリーン
+    // =========================================================================
+    const weirZ = 0.85; // パイプ(Z=-0.4)より少し下流
+    const weirHeight = 0.92; // U字溝底面(0.2)からの高さ -> 水面Y = 1.12〜1.22（パイプより上に水位上昇）
+
+    // 固定せき（積み石＋差し込みせき板イメージ）
+    const weirGroup = new THREE.Group();
+    weirGroup.position.set(ditchCenterX, ditchBottomY, weirZ);
+    worldGroup.add(weirGroup);
+
+    // ベースせき板
+    const weirPlate = new THREE.Mesh(
+      new THREE.BoxGeometry(ditchInnerWidth - 0.02, weirHeight, 0.14),
+      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.7 })
+    );
+    weirPlate.position.set(0, weirHeight / 2, 0);
+    weirPlate.castShadow = true;
+    weirGroup.add(weirPlate);
+
+    // 現場リアリティ用の積み石を複数配置
+    const stonePositions = [
+      [-0.28, 0.18, 0.05, 0.22], [0.22, 0.2, 0.04, 0.25], [0.0, 0.16, -0.05, 0.2],
+      [-0.25, 0.48, -0.02, 0.2], [0.25, 0.52, 0.03, 0.21], [0.02, 0.78, 0.02, 0.19],
+      [-0.3, 0.8, 0.0, 0.18], [0.3, 0.82, -0.02, 0.18]
+    ];
+    stonePositions.forEach(([sx, sy, sz, sr]) => {
+      const stone = new THREE.Mesh(new THREE.DodecahedronGeometry(sr, 1), matStone);
+      stone.scale.set(1.2, 0.85, 0.9);
+      stone.position.set(sx, sy, sz);
+      stone.castShadow = true;
+      weirGroup.add(stone);
+    });
+
+    // 45度斜め草除けスクリーン（パンチングメタル風テクスチャ生成）
+    function createPerforatedTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 128;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(0, 0, 128, 128);
+      ctx.fillStyle = '#1e293b';
+      for (let y = 8; y < 128; y += 16) {
+        for (let x = 8; x < 128; x += 16) {
+          ctx.beginPath();
+          ctx.arc(x + ((y / 16) % 2) * 8, y, 4.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(5, 5);
+      return tex;
+    }
+
+    const perfTex = createPerforatedTexture();
+    const screenMat = new THREE.MeshStandardMaterial({
+      map: perfTex,
+      metalness: 0.65,
+      roughness: 0.35,
+      side: THREE.DoubleSide
+    });
+
+    // 斜めスクリーン（パイプのすぐ横・上流から下流へ向かって壁側に45度傾くガイド）
+    // 上流左岸側から下流右岸側（パイプ手前をカバーしてせき方向へ草を逃がす角度）
+    const screenGroup = new THREE.Group();
+    const screenMesh = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.05, 0.03), screenMat);
+    screenGroup.add(screenMesh);
+
+    // 上部引っ掛けフック（U字溝のフチに固定するブラケット表現）
+    const hookBar = new THREE.Mesh(
+      new THREE.BoxGeometry(1.22, 0.05, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.4 })
+    );
+    hookBar.position.set(0, 0.53, 0);
+    screenGroup.add(hookBar);
+
+    screenGroup.position.set(ditchCenterX + 0.08, ditchBottomY + 0.55, pipeZ - 0.15);
+    screenGroup.rotation.y = Math.PI / 4; // 45度傾斜：流れに沿って草をせき中央へ滑らせる
+    screenGroup.castShadow = true;
+    worldGroup.add(screenGroup);
+
+    // =========================================================================
+    // 6. U字溝の水面（上流せき止め高水位 ＋ 越流滝 ＋ 下流低水位）
+    // =========================================================================
+    const upstreamWaterLevel = ditchBottomY + weirHeight + 0.10; // Y = 1.22 (パイプ中心1.14より上！)
+    const downstreamWaterLevel = ditchBottomY + 0.25; // Y = 0.45 (通常水位は低い)
+
+    // 上流側水面 (Z = -6.0 〜 weirZ)
+    const upWaterLen = (ditchLength / 2) + weirZ;
+    const upWaterGeo = new THREE.BoxGeometry(ditchInnerWidth - 0.01, upstreamWaterLevel - ditchBottomY, upWaterLen);
+    const upWaterMesh = new THREE.Mesh(upWaterGeo, matWaterDitch);
+    upWaterMesh.position.set(ditchCenterX, (ditchBottomY + upstreamWaterLevel) / 2, -ditchLength / 2 + upWaterLen / 2);
+    worldGroup.add(upWaterMesh);
+
+    // 越流する水のカーテン（せきを越えて落ちる水）
+    const overflowGeo = new THREE.BoxGeometry(ditchInnerWidth - 0.04, upstreamWaterLevel - downstreamWaterLevel + 0.05, 0.16);
+    const overflowMesh = new THREE.Mesh(overflowGeo, matWaterDitch);
+    overflowMesh.position.set(ditchCenterX, (upstreamWaterLevel + downstreamWaterLevel) / 2, weirZ + 0.12);
+    worldGroup.add(overflowMesh);
+
+    // 下流側水面 (Z = weirZ 〜 +6.0)
+    const downWaterLen = (ditchLength / 2) - weirZ;
+    const downWaterGeo = new THREE.BoxGeometry(ditchInnerWidth - 0.01, downstreamWaterLevel - ditchBottomY, downWaterLen);
+    const downWaterMesh = new THREE.Mesh(downWaterGeo, matWaterDitch);
+    downWaterMesh.position.set(ditchCenterX, (ditchBottomY + downstreamWaterLevel) / 2, weirZ + downWaterLen / 2);
+    worldGroup.add(downWaterMesh);
+
+    // =========================================================================
+    // 7. 田んぼ側の電動ボールバルブ（内部ボール回転が見えるカットモデル）
+    // =========================================================================
+    const valveX = pipeStartX + pipeLen + 0.18; // X = -0.02
+    const valveGroup = new THREE.Group();
+    valveGroup.position.set(valveX, pipeY, pipeZ);
+    worldGroup.add(valveGroup);
+
+    // フランジ継手（前後）
+    const flangeGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.06, 20);
+    flangeGeo.rotateZ(Math.PI / 2);
+    const flangeIn = new THREE.Mesh(flangeGeo, matPVC);
+    flangeIn.position.x = -0.16;
+    valveGroup.add(flangeIn);
+
+    const flangeOut = new THREE.Mesh(flangeGeo, matPVC);
+    flangeOut.position.x = 0.16;
+    valveGroup.add(flangeOut);
+
+    // バルブボディ（半透明アクリル風ハウジング：中のボール回転が見える）
+    const valveHousing = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.19, 0.19, 0.28, 24),
+      new THREE.MeshPhysicalMaterial({
+        color: 0x94a3b8,
+        transparent: true,
+        opacity: 0.45,
+        roughness: 0.15,
+        metalness: 0.2
+      })
+    );
+    valveHousing.rotation.z = Math.PI / 2;
+    valveGroup.add(valveHousing);
+
+    // 内部で90度回転するフルボア・ステンレスボール（穴あき球体表現）
+    const ballPivot = new THREE.Group();
+    valveGroup.add(ballPivot);
+
+    const metalBall = new THREE.Mesh(
+      new THREE.SphereGeometry(0.145, 24, 24),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.85, roughness: 0.2 })
+    );
+    ballPivot.add(metalBall);
+
+    // ボールを貫通する流路穴（開いている時に水路が見えるように濃い青の円筒貫通表現）
+    const boreHole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.105, 0.105, 0.30, 20),
+      new THREE.MeshBasicMaterial({ color: 0x0284c7 })
+    );
+    boreHole.rotation.z = Math.PI / 2;
+    ballPivot.add(boreHole);
+
+    // 上部DC12V電動アクチュエータ（モーターボックス）
+    const actuatorBox = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.22, 0.22),
+      new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.35 })
+    );
+    actuatorBox.position.set(0, 0.30, 0);
+    actuatorBox.castShadow = true;
+    valveGroup.add(actuatorBox);
+
+    // バルブ開度インジケーター（上面の回転レバー）
+    const valveIndicator = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.04, 0.05),
+      new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xca8a04, emissiveIntensity: 0.3 })
+    );
+    valveIndicator.position.set(0, 0.42, 0);
+    valveGroup.add(valveIndicator);
+
+    // 吐出側ショートパイプ（田んぼへ水を落とす口）
+    const outletPipe = new THREE.Mesh(
+      new THREE.CylinderGeometry(pipeRadius * 0.9, pipeRadius * 0.9, 0.32, 20),
+      matPVC
+    );
+    outletPipe.rotation.z = Math.PI / 2;
+    outletPipe.position.set(0.32, 0, 0);
+    valveGroup.add(outletPipe);
+
+    // =========================================================================
+    // 8. 田んぼの水面・稲の苗・ケーブル式フロートスイッチ
+    // =========================================================================
+    const paddyCenterX = 3.2;
+    const paddyWidth = 7.6;
+    const paddyLength = ditchLength;
+    const paddyFloorY = 0.0;
+
+    // 田んぼの水面メッシュ（Y座標・スケールを動的に変化させる）
+    const paddyWaterGeo = new THREE.BoxGeometry(paddyWidth, 1.0, paddyLength);
+    // 基準点を底面にするためジオメトリを上に0.5移動
+    paddyWaterGeo.translate(0, 0.5, 0);
+    const paddyWaterMesh = new THREE.Mesh(paddyWaterGeo, matWaterPaddy);
+    paddyWaterMesh.position.set(paddyCenterX, paddyFloorY, 0);
+    worldGroup.add(paddyWaterMesh);
+
+    // 稲の苗（複数列に配置して水田のリアリティを演出）
+    const seedlingGroup = new THREE.Group();
+    worldGroup.add(seedlingGroup);
+
+    const bladeGeo = new THREE.ConeGeometry(0.035, 0.55, 5);
+    bladeGeo.translate(0, 0.275, 0);
+    const bladeMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.7 });
+
+    for (let x = 0.8; x <= 6.2; x += 0.85) {
+      for (let z = -4.8; z <= 4.8; z += 0.85) {
+        // フロートスイッチ周辺は少し空ける
+        if (Math.hypot(x - 1.35, z - 0.85) < 0.65) continue;
+        const clump = new THREE.Group();
+        clump.position.set(x, paddyFloorY, z);
+        for (let b = 0; b < 4; b++) {
+          const blade = new THREE.Mesh(bladeGeo, bladeMat);
+          const angle = (b / 4) * Math.PI * 2 + (x + z);
+          blade.rotation.z = Math.cos(angle) * 0.22;
+          blade.rotation.x = Math.sin(angle) * 0.22;
+          blade.scale.y = 0.85 + ((x * z) % 0.3);
+          clump.add(blade);
+        }
+        seedlingGroup.add(clump);
+      }
+    }
+
+    // ケーブル式フロートスイッチ（塩ビ杭に固定＋水面で角度が上下するフロート）
+    const floatStakeX = 1.35;
+    const floatStakeZ = 0.85;
+    const stakeMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.035, 0.035, 1.45, 12),
+      matPVC
+    );
+    stakeMesh.position.set(floatStakeX, 0.725, floatStakeZ);
+    stakeMesh.castShadow = true;
+    worldGroup.add(stakeMesh);
+
+    // 支点クランプ（目標水位の高さに固定）
+    const clampY = 0.36;
+    const clampMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 0.08, 0.11),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a })
+    );
+    clampMesh.position.set(floatStakeX, clampY, floatStakeZ);
+    worldGroup.add(clampMesh);
+
+    // フロートピボット（角度が回転する）
+    const floatPivot = new THREE.Group();
+    floatPivot.position.set(floatStakeX, clampY, floatStakeZ);
+    worldGroup.add(floatPivot);
+
+    // フレキシブルケーブル
+    const floatCable = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.012, 0.012, 0.32, 8),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b })
+    );
+    floatCable.rotation.z = -Math.PI / 2;
+    floatCable.position.set(0.16, 0, 0);
+    floatPivot.add(floatCable);
+
+    // 黄色い浮き球（フロート本体）
+    const floatBody = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.065, 0.065, 0.16, 16),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.3 })
+    );
+    floatBody.rotation.z = -Math.PI / 2;
+    floatBody.position.set(0.36, 0, 0);
+    floatBody.castShadow = true;
+    floatPivot.add(floatBody);
+
+    // =========================================================================
+    // 9. ソーラーパネル ＋ ESP32防水制御ボックス ＋ 信号線
+    // =========================================================================
+    const poleX = rightWallX + 0.15;
+    const poleZ = -1.65;
+
+    // 支柱ポール
+    const poleMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.04, 0.04, 2.3, 12),
+      new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.6, roughness: 0.4 })
+    );
+    poleMesh.position.set(poleX, 1.15, poleZ);
+    poleMesh.castShadow = true;
+    worldGroup.add(poleMesh);
+
+    // ESP32防水制御ボックス
+    const ctrlBox = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.42, 0.22),
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 })
+    );
+    ctrlBox.position.set(poleX + 0.14, 1.55, poleZ);
+    ctrlBox.castShadow = true;
+    worldGroup.add(ctrlBox);
+
+    // ステータスLED（ボックス前面で光る）
+    const statusLedMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+    const statusLed = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 12), statusLedMat);
+    statusLed.position.set(poleX + 0.305, 1.65, poleZ + 0.06);
+    worldGroup.add(statusLed);
+
+    // ソーラーパネル（南向き傾斜）
+    const solarGroup = new THREE.Group();
+    solarGroup.position.set(poleX, 2.35, poleZ);
+    solarGroup.rotation.z = -Math.PI / 5;
+    worldGroup.add(solarGroup);
+
+    const solarFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(0.68, 0.04, 0.52),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.7 })
+    );
+    solarGroup.add(solarFrame);
+
+    const solarCell = new THREE.Mesh(
+      new THREE.BoxGeometry(0.62, 0.045, 0.46),
+      new THREE.MeshStandardMaterial({ color: 0x1e3a8a, metalness: 0.85, roughness: 0.2 })
+    );
+    solarGroup.add(solarCell);
+
+    // 信号ケーブル（CurveTubeで配線）
+    const wireMat = new THREE.MeshBasicMaterial({ color: 0x334155 });
+    const floatWireCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(poleX + 0.14, 1.35, poleZ),
+      new THREE.Vector3(0.3, 0.9, -0.8),
+      new THREE.Vector3(floatStakeX, 0.85, floatStakeZ),
+      new THREE.Vector3(floatStakeX, clampY, floatStakeZ)
+    ]);
+    worldGroup.add(new THREE.Mesh(new THREE.TubeGeometry(floatWireCurve, 24, 0.012, 6, false), wireMat));
+
+    const valveWireCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(poleX + 0.14, 1.35, poleZ),
+      new THREE.Vector3(poleX + 0.25, 1.45, -1.0),
+      new THREE.Vector3(valveX, pipeY + 0.41, pipeZ)
+    ]);
+    worldGroup.add(new THREE.Mesh(new THREE.TubeGeometry(valveWireCurve, 20, 0.014, 6, false), wireMat));
+
+    // =========================================================================
+    // 10. 動的パーティクルシステム（U字溝水流・吐出水流・刈り草・通信パルス）
+    // =========================================================================
+    // 10-1. U字溝の水流ストリーク（流れの可視化）
+    const streamParticles = [];
+    const streamGeo = new THREE.BoxGeometry(0.03, 0.015, 0.35);
+    const streamMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.75 });
+    for (let i = 0; i < 36; i++) {
+      const m = new THREE.Mesh(streamGeo, streamMat);
+      m.position.set(
+        ditchCenterX + (Math.random() - 0.5) * 0.75,
+        upstreamWaterLevel + 0.005,
+        -5.8 + Math.random() * 11.6
+      );
+      worldGroup.add(m);
+      streamParticles.push(m);
+    }
+
+    // 10-2. バルブ出口から田んぼへ注ぐ給水ジェットパーティクル
+    const pourParticles = [];
+    const pourGeo = new THREE.SphereGeometry(0.042, 8, 8);
+    const pourMat = new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.8 });
+    for (let i = 0; i < 45; i++) {
+      const p = new THREE.Mesh(pourGeo, pourMat);
+      p.visible = false;
+      p.userData = { progress: Math.random(), offset: (Math.random() - 0.5) * 0.07 };
+      worldGroup.add(p);
+      pourParticles.push(p);
+    }
+
+    // 10-3. 刈り草パーティクル（45度スクリーンに沿って滑ってせきを越える動き）
+    const grassBlades = [];
+    const grassGeo = new THREE.BoxGeometry(0.035, 0.012, 0.16);
+    const grassMats = [
+      new THREE.MeshStandardMaterial({ color: 0x65a30d }),
+      new THREE.MeshStandardMaterial({ color: 0x84cc16 }),
+      new THREE.MeshStandardMaterial({ color: 0xa3e635 })
+    ];
+
+    function spawnGrassParticle(zPos = -5.5) {
+      const g = new THREE.Mesh(grassGeo, grassMats[Math.floor(Math.random() * grassMats.length)]);
+      // 右岸寄り（取水パイプ側）を流れる草を多めに生成してスクリーン効果を分かりやすくする
+      const startX = ditchCenterX + (Math.random() * 0.75 - 0.30);
+      g.position.set(startX, upstreamWaterLevel + 0.012, zPos);
+      g.rotation.y = Math.random() * Math.PI;
+      g.userData = {
+        speed: 0.9 + Math.random() * 0.4,
+        rotSpeed: (Math.random() - 0.5) * 2.0
+      };
+      worldGroup.add(g);
+      grassBlades.push(g);
+    }
+
+    // 初期草パーティクル配置
+    for (let i = 0; i < 24; i++) {
+      spawnGrassParticle(-5.5 + Math.random() * 10.5);
+    }
+
+    // 10-4. 信号パルス球（フロートSW -> ESP32 -> 電動バルブ）
+    const pulseSphere = new THREE.Mesh(
+      new THREE.SphereGeometry(0.045, 12, 12),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15 })
+    );
+    pulseSphere.visible = false;
+    worldGroup.add(pulseSphere);
+    let pulseAnim = { active: false, t: 0, curve: floatWireCurve, color: 0xfacc15 };
+
+    function triggerSignalPulse(type) {
+      pulseAnim.active = true;
+      pulseAnim.t = 0;
+      if (type === 'sensor_to_esp') {
+        // フロートSWからESP32へ逆走
+        const pts = floatWireCurve.getPoints(20).reverse();
+        pulseAnim.curve = new THREE.CatmullRomCurve3(pts);
+        pulseSphere.material.color.setHex(0xf59e0b);
+      } else {
+        // ESP32からバルブへ
+        pulseAnim.curve = valveWireCurve;
+        pulseSphere.material.color.setHex(0x10b981);
+      }
+      pulseSphere.visible = true;
+    }
+
+    // =========================================================================
+    // 11. 3D空間ラベル（HTMLオーバーレイ追従）
+    // =========================================================================
+    const labelsData = [
+      { id: 'lbl-ditch', text: 'U字溝（共有用水路）', pos: new THREE.Vector3(ditchCenterX, 1.35, -3.2), highlight: false },
+      { id: 'lbl-screen', text: '斜め草除けスクリーン(45°)', pos: new THREE.Vector3(ditchCenterX + 0.05, 1.35, pipeZ - 0.35), highlight: true },
+      { id: 'lbl-weir', text: '固定せき（水位上昇・越流）', pos: new THREE.Vector3(ditchCenterX, 1.35, weirZ + 0.1), highlight: false },
+      { id: 'lbl-pipe', text: '面一塩ビパイプ', pos: new THREE.Vector3(pipeStartX, pipeY + 0.22, pipeZ), highlight: false },
+      { id: 'lbl-valve', text: 'DC12V 電動ボールバルブ', pos: new THREE.Vector3(valveX, pipeY + 0.52, pipeZ), highlight: true },
+      { id: 'lbl-float', text: 'ケーブル式フロートSW', pos: new THREE.Vector3(floatStakeX + 0.25, 0.72, floatStakeZ), highlight: true },
+      { id: 'lbl-esp', text: 'ソーラー・ESP32制御BOX', pos: new THREE.Vector3(poleX + 0.15, 2.68, poleZ), highlight: false }
+    ];
+
+    const labelsContainer = document.getElementById('labels-container');
+    let showLabels = true;
+
+    labelsData.forEach(item => {
+      const div = document.createElement('div');
+      div.id = item.id;
+      div.className = 'annotation-label' + (item.highlight ? ' annotation-highlight' : '');
+      div.textContent = item.text;
+      labelsContainer.appendChild(div);
+      item.el = div;
+    });
+
+    function updateLabels() {
+      if (!showLabels) return;
+      const widthHalf = window.innerWidth / 2;
+      const heightHalf = window.innerHeight / 2;
+
+      labelsData.forEach(item => {
+        const vec = item.pos.clone();
+        vec.project(camera);
+
+        // カメラ背面にある場合は非表示
+        if (vec.z > 1) {
+          item.el.style.opacity = '0';
+          return;
+        }
+        const x = (vec.x * widthHalf) + widthHalf;
+        const y = -(vec.y * heightHalf) + heightHalf;
+        item.el.style.left = `${x}px`;
+        item.el.style.top = `${y}px`;
+        item.el.style.opacity = '1';
+      });
+    }
+
+    // =========================================================================
+    // 12. シミュレーション状態管理＆制御ロジック
+    // =========================================================================
+    // 3Dスケール: 0.05 = 1cm 相当（目標満水 0.45 = 9.0cm、給水開始 0.20 = 4.0cm）
+    const TARGET_FULL_Y = 0.46; // 9.2 cm
+    const TRIGGER_LOW_Y = 0.21; // 4.2 cm
+
+    let simState = {
+      mode: 'auto', // 'auto' | 'low' | 'full' | 'herbicide'
+      waterHeight: 0.22, // 初期は水位低下状態からスタートして給水動作を見せる
+      valveOpenRatio: 1.0, // 0.0 = 全閉, 1.0 = 全開
+      targetValveOpen: 1.0,
+      floatOn: true, // true = 水位低い(給水要求ON), false = 満水(OFF)
+      herbicideLock: false
+    };
+
+    // UI要素参照
+    const elWater = document.getElementById('status-water');
+    const elFloat = document.getElementById('status-float');
+    const elValve = document.getElementById('status-valve');
+    const elMsg = document.getElementById('status-message');
+
+    function setValveState(shouldOpen) {
+      if (simState.herbicideLock) {
+        shouldOpen = false;
+      }
+      const nextTarget = shouldOpen ? 1.0 : 0.0;
+      if (simState.targetValveOpen !== nextTarget) {
+        simState.targetValveOpen = nextTarget;
+        triggerSignalPulse('esp_to_valve');
+      }
+    }
+
+    function updateSimulation(dt) {
+      // 1. 水位変化シミュレーション
+      if (simState.herbicideLock) {
+        // 除草剤散布モード：完全止水ロック（バルブ全閉・逆流ゼロ）
+        simState.targetValveOpen = 0.0;
+        // 少し蒸発してもバルブは絶対に開かない
+        if (simState.waterHeight > 0.28) {
+          simState.waterHeight -= dt * 0.015;
+        }
+      } else if (simState.mode === 'auto') {
+        if (simState.targetValveOpen > 0.5) {
+          // 給水中：水位上昇
+          simState.waterHeight += dt * 0.065;
+          if (simState.waterHeight >= TARGET_FULL_Y) {
+            simState.waterHeight = TARGET_FULL_Y;
+            simState.floatOn = false;
+            triggerSignalPulse('sensor_to_esp');
+            setTimeout(() => setValveState(false), 350);
+          }
+        } else {
+          // 満水停止中：自然減水（蒸発・浸透）を早送りで表現
+          simState.waterHeight -= dt * 0.045;
+          if (simState.waterHeight <= TRIGGER_LOW_Y) {
+            simState.waterHeight = TRIGGER_LOW_Y;
+            simState.floatOn = true;
+            triggerSignalPulse('sensor_to_esp');
+            setTimeout(() => setValveState(true), 350);
+          }
+        }
+      } else if (simState.mode === 'low') {
+        // 手動：水位低下状態
+        if (simState.waterHeight > TRIGGER_LOW_Y) {
+          simState.waterHeight = Math.max(TRIGGER_LOW_Y, simState.waterHeight - dt * 0.18);
+        }
+        if (simState.waterHeight <= TRIGGER_LOW_Y + 0.02 && !simState.floatOn) {
+          simState.floatOn = true;
+          triggerSignalPulse('sensor_to_esp');
+          setTimeout(() => setValveState(true), 300);
+        }
+      } else if (simState.mode === 'full') {
+        // 手動：満水到達状態
+        if (simState.waterHeight < TARGET_FULL_Y) {
+          simState.waterHeight = Math.min(TARGET_FULL_Y, simState.waterHeight + dt * 0.18);
+        }
+        if (simState.waterHeight >= TARGET_FULL_Y - 0.02 && simState.floatOn) {
+          simState.floatOn = false;
+          triggerSignalPulse('sensor_to_esp');
+          setTimeout(() => setValveState(false), 300);
+        }
+      }
+
+      // 2. 田んぼ水面メッシュの更新
+      paddyWaterMesh.scale.y = Math.max(0.02, simState.waterHeight);
+
+      // 3. フロートスイッチの角度更新（水面に合わせて浮き沈み）
+      // clampY = 0.36 を基準に、水面が高ければ上向き(+0.45rad)、低ければ垂れ下がる(-0.55rad)
+      const diff = simState.waterHeight - clampY;
+      const targetFloatAngle = THREE.MathUtils.clamp(diff * 4.5, -0.58, 0.48);
+      floatPivot.rotation.z += (targetFloatAngle - floatPivot.rotation.z) * Math.min(1, dt * 8);
+
+      // 4. 電動ボールバルブの90度回転アニメーション
+      simState.valveOpenRatio += (simState.targetValveOpen - simState.valveOpenRatio) * Math.min(1, dt * 6);
+      // 0 = 全閉(ボール穴が横向き PI/2), 1 = 全開(ボール穴がパイプと一直線 0)
+      const ballAngle = (1 - simState.valveOpenRatio) * (Math.PI / 2);
+      ballPivot.rotation.y = ballAngle;
+      valveIndicator.rotation.y = ballAngle;
+
+      // 5. 吐出水流アニメーション（バルブ開度に応じて放水）
+      const isFlowing = simState.valveOpenRatio > 0.25;
+      pourParticles.forEach(p => {
+        p.visible = isFlowing;
+        if (!isFlowing) return;
+        p.userData.progress += dt * (1.4 * simState.valveOpenRatio);
+        if (p.userData.progress > 1) p.userData.progress -= 1;
+
+        const t = p.userData.progress;
+        const startX = valveX + 0.46;
+        const startY = pipeY;
+        const endY = simState.waterHeight;
+        const dropH = Math.max(0.1, startY - endY);
+
+        p.position.set(
+          startX + t * 0.48,
+          startY - (t * t) * dropH,
+          pipeZ + p.userData.offset
+        );
+        const s = (0.7 + 0.4 * simState.valveOpenRatio) * (1 - t * 0.3);
+        p.scale.set(s, s, s);
+      });
+
+      // 6. U字溝の水流ストリーク更新
+      streamParticles.forEach(m => {
+        m.position.z += dt * 1.45;
+        if (m.position.z > 5.8) m.position.z = -5.8;
+        // せきの前後で高さ切り替え
+        if (m.position.z < weirZ) {
+          m.position.y = upstreamWaterLevel + 0.005;
+        } else if (m.position.z < weirZ + 0.22) {
+          m.position.y = (upstreamWaterLevel + downstreamWaterLevel) / 2;
+        } else {
+          m.position.y = downstreamWaterLevel + 0.005;
+        }
+      });
+
+      // 7. 刈り草パーティクル（45度斜めスクリーンに沿って滑走＆越流）
+      for (let i = grassBlades.length - 1; i >= 0; i--) {
+        const g = grassBlades[i];
+        g.position.z += dt * g.userData.speed;
+        g.rotation.y += dt * g.userData.rotSpeed;
+
+        // スクリーン付近（Z = -0.85 〜 +0.25）で右岸側（パイプ手前）にいる草は、45度スクリーンに沿って左（水路中央）へスライドする
+        if (g.position.z > -0.85 && g.position.z < 0.25) {
+          // スクリーンの斜めライン X ≈ ditchCenterX - 0.15 - (z - (-0.3)) * 0.85
+          const screenLineX = ditchCenterX - 0.05 - (g.position.z + 0.25) * 0.65;
+          if (g.position.x > screenLineX) {
+            g.position.x = screenLineX - 0.03; // パイプに吸われずスクリーン表面を滑る！
+          }
+        }
+
+        // せき前後での高さ変化
+        if (g.position.z < weirZ) {
+          g.position.y = upstreamWaterLevel + 0.012;
+        } else if (g.position.z < weirZ + 0.22) {
+          g.position.y = (upstreamWaterLevel + downstreamWaterLevel) / 2 + 0.02;
+        } else {
+          g.position.y = downstreamWaterLevel + 0.012;
+        }
+
+        // 下流端まで流れたら上流へリサイクル（過剰生成分は削除）
+        if (g.position.z > 5.8) {
+          if (grassBlades.length > 26) {
+            worldGroup.remove(g);
+            grassBlades.splice(i, 1);
+          } else {
+            g.position.z = -5.8;
+            g.position.x = ditchCenterX + (Math.random() * 0.75 - 0.30);
+          }
+        }
+      }
+
+      // 8. 信号パルス球アニメーション
+      if (pulseAnim.active) {
+        pulseAnim.t += dt * 2.2;
+        if (pulseAnim.t >= 1) {
+          pulseAnim.active = false;
+          pulseSphere.visible = false;
+        } else {
+          const pt = pulseAnim.curve.getPointAt(pulseAnim.t);
+          pulseSphere.position.copy(pt);
+        }
+      }
+
+      // 9. UIテキスト更新
+      const cm = (simState.waterHeight * 20).toFixed(1);
+      elWater.textContent = `${cm} cm`;
+
+      if (simState.floatOn) {
+        elFloat.textContent = 'ON (水位低)';
+        elFloat.className = 'text-xs sm:text-sm font-bold text-amber-400';
+      } else {
+        elFloat.textContent = 'OFF (満水)';
+        elFloat.className = 'text-xs sm:text-sm font-bold text-sky-300';
+      }
+
+      if (simState.herbicideLock) {
+        elValve.textContent = '止水ロック';
+        elValve.className = 'text-xs sm:text-sm font-bold text-rose-400';
+        statusLedMat.color.setHex(0xf43f5e);
+      } else if (simState.valveOpenRatio > 0.5) {
+        elValve.textContent = '開 (給水中)';
+        elValve.className = 'text-xs sm:text-sm font-bold text-emerald-400';
+        statusLedMat.color.setHex(0x10b981);
+      } else {
+        elValve.textContent = '全閉 (逆流防止)';
+        elValve.className = 'text-xs sm:text-sm font-bold text-slate-300';
+        statusLedMat.color.setHex(0x38bdf8);
+      }
+    }
+
+    // =========================================================================
+    // 13. UIボタンイベント・カメラトランジション
+    // =========================================================================
+    let camTransition = {
+      active: false,
+      targetPos: new THREE.Vector3(),
+      targetLook: new THREE.Vector3()
+    };
+
+    const cameraPresets = {
+      overview: { pos: new THREE.Vector3(6.5, 6.2, 7.8), look: new THREE.Vector3(0.2, 0.8, 0.0) },
+      ditch: { pos: new THREE.Vector3(-4.2, 3.1, 2.8), look: new THREE.Vector3(-1.4, 1.0, 0.0) },
+      valve: { pos: new THREE.Vector3(2.8, 2.3, 2.6), look: new THREE.Vector3(0.4, 0.8, 0.1) }
+    };
+
+    document.querySelectorAll('.cam-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-cam');
+        const preset = cameraPresets[key];
+        if (!preset) return;
+        camTransition.active = true;
+        camTransition.targetPos.copy(preset.pos);
+        camTransition.targetLook.copy(preset.look);
+
+        document.querySelectorAll('.cam-btn').forEach(b => {
+          b.className = 'cam-btn bg-slate-900/85 hover:bg-slate-800 text-slate-200 text-[11px] sm:text-xs font-medium px-3 py-1.5 rounded-xl shadow-lg border border-slate-700 whitespace-nowrap transition active:scale-95';
+        });
+        btn.className = 'cam-btn bg-sky-600 text-white text-[11px] sm:text-xs font-bold px-3 py-1.5 rounded-xl shadow-lg border border-sky-400/50 whitespace-nowrap transition active:scale-95';
+      });
+    });
+
+    // ユーザーが手動操作を始めたらカメラ自動移動を解除
+    controls.addEventListener('start', () => {
+      camTransition.active = false;
+    });
+
+    function setActiveModeButton(activeId) {
+      document.querySelectorAll('.mode-btn').forEach(b => {
+        b.classList.remove('ring-2', 'ring-white', 'bg-emerald-600', 'bg-sky-600', 'bg-amber-600', 'bg-rose-600');
+        b.classList.add('bg-slate-800');
+      });
+      const target = document.getElementById(activeId);
+      target.classList.remove('bg-slate-800');
+      target.classList.add('ring-2', 'ring-white');
+      if (activeId === 'mode-auto') target.classList.add('bg-emerald-600');
+      if (activeId === 'mode-low') target.classList.add('bg-sky-600');
+      if (activeId === 'mode-full') target.classList.add('bg-amber-600');
+      if (activeId === 'mode-herbicide') target.classList.add('bg-rose-600');
+    }
+
+    document.getElementById('mode-auto').addEventListener('click', () => {
+      simState.mode = 'auto';
+      simState.herbicideLock = false;
+      setActiveModeButton('mode-auto');
+      elMsg.className = 'mt-1.5 text-[11px] sm:text-xs text-slate-200 bg-slate-800/80 rounded-lg px-2.5 py-1.5 border-l-4 border-emerald-400 leading-snug';
+      elMsg.textContent = '自動運転デモ：水位低下でバルブ開→満水検知で自動全閉を繰り返します。';
+    });
+
+    document.getElementById('mode-low').addEventListener('click', () => {
+      simState.mode = 'low';
+      simState.herbicideLock = false;
+      simState.floatOn = true;
+      triggerSignalPulse('sensor_to_esp');
+      setTimeout(() => setValveState(true), 250);
+      setActiveModeButton('mode-low');
+      elMsg.className = 'mt-1.5 text-[11px] sm:text-xs text-slate-200 bg-slate-800/80 rounded-lg px-2.5 py-1.5 border-l-4 border-sky-400 leading-snug';
+      elMsg.textContent = '水位低下検知：フロートSWが下がり、電動ボールバルブが90°回転して給水開始！';
+    });
+
+    document.getElementById('mode-full').addEventListener('click', () => {
+      simState.mode = 'full';
+      simState.herbicideLock = false;
+      simState.floatOn = false;
+      triggerSignalPulse('sensor_to_esp');
+      setTimeout(() => setValveState(false), 250);
+      setActiveModeButton('mode-full');
+      elMsg.className = 'mt-1.5 text-[11px] sm:text-xs text-slate-200 bg-slate-800/80 rounded-lg px-2.5 py-1.5 border-l-4 border-amber-400 leading-snug';
+      elMsg.textContent = '満水到達：フロートSWが浮き上がり、電動ボールバルブが全閉して逆流を遮断します。';
+    });
+
+    document.getElementById('mode-herbicide').addEventListener('click', () => {
+      simState.mode = 'herbicide';
+      simState.herbicideLock = true;
+      setValveState(false);
+      setActiveModeButton('mode-herbicide');
+      elMsg.className = 'mt-1.5 text-[11px] sm:text-xs text-rose-100 bg-rose-950/80 rounded-lg px-2.5 py-1.5 border-l-4 border-rose-500 leading-snug';
+      elMsg.textContent = '除草剤散布モード：バルブを全閉ロック！水位が下がっても開かず、薬剤流出・逆流をゼロにします。';
+    });
+
+    // 草流しテストボタン
+    document.getElementById('spawn-grass-btn').addEventListener('click', () => {
+      for (let i = 0; i < 18; i++) {
+        spawnGrassParticle(-2.2 - Math.random() * 2.8);
+      }
+      elMsg.className = 'mt-1.5 text-[11px] sm:text-xs text-lime-100 bg-lime-950/80 rounded-lg px-2.5 py-1.5 border-l-4 border-lime-400 leading-snug';
+      elMsg.textContent = '草流しテスト：刈り草が45°斜めスクリーンに沿って滑り、せきを越えて下流へ排出されます！';
+    });
+
+    // ラベル表示ON/OFF
+    const toggleLabelsBtn = document.getElementById('toggle-labels-btn');
+    toggleLabelsBtn.addEventListener('click', () => {
+      showLabels = !showLabels;
+      toggleLabelsBtn.textContent = showLabels ? 'ラベル: ON' : 'ラベル: OFF';
+      labelsContainer.style.display = showLabels ? 'block' : 'none';
+    });
+
+    // =========================================================================
+    // 14. リサイズ対応＆メインアニメーションループ
+    // =========================================================================
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.1);
+
+      if (camTransition.active) {
+        camera.position.lerp(camTransition.targetPos, Math.min(1, dt * 4.5));
+        controls.target.lerp(camTransition.targetLook, Math.min(1, dt * 4.5));
+        if (camera.position.distanceTo(camTransition.targetPos) < 0.05) {
+          camTransition.active = false;
+        }
+      }
+
+      controls.update();
+      updateSimulation(dt);
+      updateLabels();
+      renderer.render(scene, camera);
+    }
+
+    window.onload = function () {
+      animate();
+    };
+  </script>
+</body>
+</html>
